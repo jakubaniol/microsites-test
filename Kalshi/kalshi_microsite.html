@@ -879,15 +879,17 @@
 
     // DEV MOCK of the payload that Rails bakes into the page at generation time
     // (Microsites::UseCases::GenerateHtml#build_payload). Replace with the real one:
-    //   micrositeId  - the microsite's DB id (placeholder 1 here)
+    //   micrositeId  - the microsite's DB id. Kalshi has no generator yet, so it comes from the page
+    //                  URL (&micrositeId=1234, digits only); without it the placeholder 1 is used
     //   deliveryHost - rtb-delivery host that receives the beacons and QR scans. Rails picks
     //                  rtb.adgrx.com in production and rtb-canary.adgrx.com for preprod
     //                  (and buyer 323); for local development use 127.0.0.1 so nothing
     //                  reaches production
     //   tracking     - page-level 1st-party trackers, filled in by _hydrator.js
     //   tracking3p   - advertiser pixels (impressionTrackers[], exitTracker)
+    var micrositeIdParam = /[?&]micrositeId=(\d+)/.exec(window.location.search);
     var payload = {
-      micrositeId: 1,
+      micrositeId: micrositeIdParam ? parseInt(micrositeIdParam[1], 10) : 1,
       deliveryHost: "rtb.adgrx.com",
       tracking: [{ pageViewTracker: "", exitTrackerBase: "" }],
       tracking3p: { impressionTrackers: [], exitTracker: "" }
@@ -1565,13 +1567,13 @@
             // paired by market_ticker (the tile "id"): the ticker is the market of teams[0]
             // (suffix = its abbr); teams[1] is derived as 1 - x.
             // color: team colour (end zone on the field, sparkline, fallback badge).
-            // date: start time as text, shown on the tile and parsed for the countdown
-            // ("Begins in ..."), see parseStart() for the accepted formats.
+            // date: start time as text, US format "Mon D, YYYY, h:mm AM/PM ZONE" (e.g. 'Jan 3, 2027, 4:25 PM EST');
+            // shown on the tile and parsed for the countdown ("Begins in ..."), see parseStart().
             // Tile `is-nodata` (market missing / empty chart_points) shows "data delayed", "NO DATA" and 0%.
             var TILES = [
                 {
                     market_ticker: 'KXNFLGAME-26DEC20DETCHI-DET',
-                    title: 'DET Lions vs CHI Bears', date: '3rd Jan 2027,  4:25 PM EST',
+                    title: 'DET Lions vs CHI Bears', date: 'Jan 3, 2027, 4:25 PM EST',
                     teams: [
                         { abbr: 'DET', name: 'DET Lions', color: '#0077B6' },
                         { abbr: 'CHI', name: 'CHI Bears', color: '#2B42B6' }
@@ -1579,7 +1581,7 @@
                 },
                 {
                     market_ticker: 'KXNFLGAME-26DEC21MINNYJ-MIN',
-                    title: 'MIN Vikings vs NY Jets', date: '18th Dec 2026,  11:00 PM EST',
+                    title: 'MIN Vikings vs NY Jets', date: 'Dec 18, 2026, 11:00 PM EST',
                     teams: [
                         { abbr: 'MIN', name: 'MIN Vikings', color: '#7B2CE2' },
                         { abbr: 'NY', name: 'NY Jets', logo: LOGOS.NYJ, color: '#3F7D68' }
@@ -1587,7 +1589,7 @@
                 },
                 {
                     market_ticker: 'KXNFLGAME-26DEC22HOUGB-HOU',
-                    title: 'HOU Texans vs GB Packers', date: "Dec 1 at 8:15 p.m. ET",
+                    title: 'HOU Texans vs GB Packers', date: 'Dec 1, 2026, 8:15 PM ET',
                     teams: [
                         { abbr: 'HOU', name: 'HOU Texans', color: '#214E97' },
                         { abbr: 'GB', name: 'GB Packers', color: '#009952' }
@@ -1648,6 +1650,12 @@
             var MARKETS_URL = 'https://d3188bz1xcsvdh.cloudfront.net/microsite/live-data/campaign-kalshi-test2.json';            
             var MARKETS_TIMEOUT_MS = 3000;
 
+            // DEVELOPMENT ONLY. true: when the request cannot reach the server at all (a network error;
+            // the browser reports a blocked CORS read the same way) the MOCK data is shown instead of
+            // "data available soon". A status other than 200 or bad JSON still shows "soon". Set it to
+            // false before production, otherwise a TV without connection would show invented odds.
+            var MOCK_FALLBACK = true;
+
             // done(err, { markets: [...] })
             function fetchMarketsMock(done) {
                 setTimeout(function () {
@@ -1689,7 +1697,11 @@
                         }
                         finish(null, data);
                     };
-                    xhr.onerror = function () { finish(new Error('network error')); };
+                    xhr.onerror = function () {
+                        var e = new Error('network error');
+                        e.network = true;   // no answer at all (offline, unreachable host or a CORS block)
+                        finish(e);
+                    };
                     xhr.ontimeout = function () { finish(new Error('timeout after ' + MARKETS_TIMEOUT_MS + 'ms')); };
                     xhr.send();
                 } catch (e) {
@@ -1698,7 +1710,15 @@
             }
 
             function fetchMarkets(done) {
-                if (MARKETS_URL) { fetchMarketsHttp(done); } else { fetchMarketsMock(done); }
+                if (!MARKETS_URL) { fetchMarketsMock(done); return; }
+                fetchMarketsHttp(function (err, data) {
+                    if (err && err.network && MOCK_FALLBACK) {
+                        apiError('fetchMarkets failed: ' + err.message + ' (CORS or no connection) - showing the MOCK data');
+                        fetchMarketsMock(done);
+                        return;
+                    }
+                    done(err, data);
+                });
             }
 
             // Tile header icon (base64 WebP from baseball-icon.png, a football icon)
@@ -1805,7 +1825,7 @@
                         failed: false,         // the request or this market's entry failed (API_FAILED)
                         cd: els[i].querySelector('.pf-cd'),
                         dateEl: els[i].querySelector('.pf-sub i'),
-                        date: TILES[i].date || '',
+                        date: displayDate(TILES[i].date),
                         start: parsed ? parsed.ms : null,
                         label: parsed ? parsed.label : '',   // "Dec 13 @ 8:15pm EST", shown next to LIVE
                         cdText: null
@@ -1835,7 +1855,15 @@
                 return m === 2 ? d >= firstSun + 7 : d < firstSun;
             }
 
-            // Accepts e.g. '3rd Jan 2027,  4:25 PM EST' and 'Jan 4 at 8:15 p.m. ET': a month name,
+            // The date as shown on the tile: the separator before the time (a comma or "at") becomes " @ ":
+            // 'Jan 3, 2027, 4:25 PM EST' -> 'Jan 3, 2027 @ 4:25 PM EST'. Only the text changes; parseStart()
+            // still reads the original string from TILES.
+            function displayDate(text) {
+                return (text || '').replace(/\s*(?:,|\bat\b)\s*(?=\d{1,2}:\d{2})/i, ' @ ');
+            }
+
+            // The format used in TILES is the US one: month day, year, time zone ('Jan 3, 2027, 4:25 PM EST').
+            // Also accepted: '3rd Jan 2027,  4:25 PM EST' and 'Jan 4 at 8:15 p.m. ET': a month name,
             // a day (optional st/nd/rd/th), an optional 4-digit year (none = next such date), a
             // time h:mm (AM/PM optional) and a zone: E/C/M/P + ST/DT/T (T = DST by date), UTC or GMT.
             // Returns { ms: epoch ms, label: 'Dec 13 @ 8:15pm EST' }, or null if it cannot be read

@@ -662,6 +662,12 @@
             background: transparent;
         }
 
+        /* the helmet images face right: the right-hand team is mirrored so both helmets face the centre */
+        .pf-badge.r img {
+            -webkit-transform: scaleX(-1);
+            transform: scaleX(-1);
+        }
+
         .pf-abbr {
             text-align: center;
             font: 600 14.565px/20.165px 'Kalshi Sans App', 'Helvetica Neue', Helvetica, Arial, sans-serif;
